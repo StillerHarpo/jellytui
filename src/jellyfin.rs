@@ -484,13 +484,12 @@ impl Jellyfin {
             ))
             .arg(format!("--input-ipc-server={}", socket_path));
 
-        if !auth.user.config.play_default_audio_track
-            && auth.user.config.audio_language_preference.is_some()
-        {
-            command.arg(format!(
-                "--alang={}",
-                auth.user.config.audio_language_preference.unwrap()
-            ));
+        if !auth.user.config.play_default_audio_track {
+            auth.user.config.audio_language_preference.iter().for_each(
+                |audio_language_preference| {
+                    command.arg(format!("--alang={}", audio_language_preference));
+                },
+            );
         }
 
         if auth.user.config.subtitle_language_preference == "none" {
