@@ -647,16 +647,21 @@ impl Jellyfin {
                 "end-file" => {
                     if response.get("reason") == Some(&serde_json::Value::String("eof".to_string()))
                     {
-                        return Ok(self
-                            .get_episodes_from_series(item.series_id.as_deref().unwrap())
-                            .iter()
-                            .find(|ep| {
-                                ep.index_number == item.index_number.map(|i| i + 1)
-                                    || ep.parent_index_number
-                                        == item.parent_index_number.map(|i| i + 1)
-                                        && ep.index_number == Some(1)
+                        return Ok(item
+                            .series_id
+                            .as_deref()
+                            .map(|series_id| {
+                                self.get_episodes_from_series(series_id)
+                                    .iter()
+                                    .find(|ep| {
+                                        ep.index_number == item.index_number.map(|i| i + 1)
+                                            || ep.parent_index_number
+                                                == item.parent_index_number.map(|i| i + 1)
+                                                && ep.index_number == Some(1)
+                                    })
+                                    .cloned()
                             })
-                            .cloned());
+                            .flatten());
                     }
                 }
                 _ => {}
