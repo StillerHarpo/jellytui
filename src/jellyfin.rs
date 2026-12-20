@@ -102,7 +102,7 @@ pub struct Jellyfin {
     pub latest_added: Vec<MediaItem>,
     client: Client,
     config: Config,
-    auth: Option<AuthResponse>,
+    auth: AuthResponse,
     mpv_processes: Arc<Mutex<Vec<Child>>>,
     cache_path: PathBuf,
 }
@@ -157,19 +157,6 @@ impl Jellyfin {
             std::fs::create_dir_all(parent)?;
         }
 
-        let mut jellyfin = Jellyfin {
-            items: HashMap::new(),
-            continue_watching: Vec::new(),
-            next_up: Vec::new(),
-            latest_added: Vec::new(),
-            client: Client::builder()
-                .danger_accept_invalid_certs(config.accept_self_signed)
-                .build()?,
-            config,
-            auth: None,
-            mpv_processes: Arc::new(Mutex::new(Vec::new())),
-            cache_path,
-        };
         macro_rules! log {
             ($txt:expr) => {
                 match opt_terminal {
@@ -187,12 +174,35 @@ impl Jellyfin {
         }
         log!("Authenticating...");
 
-        match jellyfin.authenticate().await {
-            Ok(_) => {}
+        let client = Client::builder()
+            .danger_accept_invalid_certs(config.accept_self_signed)
+            .build()?;
+
+        match Jellyfin::authenticate(&client, &config).await {
+            Ok(auth) => {
+                let mut jellyfin = Jellyfin {
+                    items: HashMap::new(),
+                    continue_watching: Vec::new(),
+                    next_up: Vec::new(),
+                    latest_added: Vec::new(),
+                    client: Client::builder()
+                        .danger_accept_invalid_certs(config.accept_self_signed)
+                        .build()?,
+                    config,
+                    auth,
+                    mpv_processes: Arc::new(Mutex::new(Vec::new())),
+                    cache_path,
+                };
+                log!("Fetching media... this may take a while on the first run");
+                jellyfin.fetch_all_media().await?;
+                log!("Fetching home sections...");
+                jellyfin.fetch_home_sections().await?;
+                Ok(jellyfin)
+            }
             Err(e) => {
                 eprintln!("Failed to authenticate: {}", e);
 
-                if !jellyfin.config.is_new {
+                if !config.is_new {
                     log!("Would you like to delete the current configuration? (y/n):\n> ");
 
                     std::io::stdout().flush()?;
@@ -209,19 +219,13 @@ impl Jellyfin {
                 std::process::exit(1);
             }
         }
-        log!("Fetching media... this may take a while on the first run");
-        jellyfin.fetch_all_media().await?;
-        log!("Fetching home sections...");
-        jellyfin.fetch_home_sections().await?;
-
-        Ok(jellyfin)
     }
 
     async fn request(&mut self, request: RequestBuilder) -> Result<Response> {
         let response = request
             .try_clone()
             .expect("Failed to clone request")
-            .query(&[("ApiKey", &self.auth.as_ref().unwrap().access_token)])
+            .query(&[("ApiKey", &self.auth.access_token)])
             .send()
             .await?;
 
@@ -229,26 +233,26 @@ impl Jellyfin {
             return Ok(response);
         }
 
-        self.authenticate().await?;
+        self.auth = Jellyfin::authenticate(&self.client, &self.config).await?;
 
         Ok(request
-            .query(&[("ApiKey", &self.auth.as_ref().unwrap().access_token)])
+            .query(&[("ApiKey", &self.auth.access_token)])
             .send()
             .await?)
     }
 
-    async fn authenticate(&mut self) -> Result<()> {
+    async fn authenticate(client: &Client, config: &Config) -> Result<AuthResponse> {
         let device_name = hostname::get()
             .map(|h| h.to_string_lossy().to_string())
             .unwrap_or_else(|_| "unknown-device".to_string());
 
         let auth_request = serde_json::json!({
-            "Username": self.config.username,
-            "Pw": self.config.password
+            "Username": config.username,
+            "Pw": config.password
         });
 
-        let response = self.client
-            .post(format!("{}/Users/AuthenticateByName", self.config.server_url))
+        let response = client
+            .post(format!("{}/Users/AuthenticateByName", config.server_url))
             .header("Authorization", format!(
                 "MediaBrowser Client=\"jellytui\", Device=\"{}\", DeviceId=\"tui\", Version=\"1.0.0\"",
                 device_name
@@ -266,9 +270,7 @@ impl Jellyfin {
             _ => {}
         }
 
-        self.auth = Some(response.json::<AuthResponse>().await?);
-
-        Ok(())
+        Ok(response.json::<AuthResponse>().await?)
     }
 
     async fn fetch_all_media(&mut self) -> Result<()> {
@@ -284,8 +286,7 @@ impl Jellyfin {
                 self.client
                     .get(format!(
                         "{}/Users/{}/Items",
-                        self.config.server_url,
-                        &self.auth.as_ref().unwrap().user.id
+                        self.config.server_url, &self.auth.user.id
                     ))
                     .query(&[
                         ("Recursive", "true"),
@@ -312,7 +313,7 @@ impl Jellyfin {
     }
 
     async fn fetch_home_sections(&mut self) -> Result<()> {
-        let user_id = self.auth.clone().unwrap().user.id;
+        let user_id = self.auth.clone().user.id;
 
         self.continue_watching = self
             .request(
@@ -446,7 +447,7 @@ impl Jellyfin {
 
         let runtime_seconds = source.runtime_ticks / 10_000_000;
 
-        let auth = self.auth.clone().unwrap();
+        let auth = self.auth.clone();
 
         let stream_url = format!(
             "{}/Videos/{}/stream?static=true&mediaSourceId={}&tag={}",
